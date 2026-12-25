@@ -2,6 +2,7 @@
 import OpenAI from 'openai';
 import sharp from 'sharp';
 import { env } from './config.mjs';
+import { recordUsage } from './cost.mjs';
 
 let openai; // 初回利用時に作る(キーが無い環境でも読み込めるように)
 
@@ -17,6 +18,7 @@ export async function generateImage(prompt, outFile, ratio = 'section') {
     quality: env.imageQuality,
     n: 1,
   });
+  recordUsage('image', env.imageModel, res.usage);
   const b64 = res.data?.[0]?.b64_json;
   if (!b64) throw new Error('画像が返ってきませんでした');
   let img = sharp(Buffer.from(b64, 'base64'));

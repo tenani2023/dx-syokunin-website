@@ -2,6 +2,7 @@
 import OpenAI from 'openai';
 import { zodTextFormat } from 'openai/helpers/zod';
 import { env } from './config.mjs';
+import { recordUsage } from './cost.mjs';
 
 let client;
 
@@ -11,14 +12,18 @@ let client;
  */
 export async function structured({ system, user, schema, name, maxTokens = 64000 }) {
   client ??= new OpenAI();
-  const call = (effort) => client.responses.parse({
-    model: env.textModel,
-    instructions: system,
-    input: user,
-    reasoning: { effort },
-    text: { format: zodTextFormat(schema, name), verbosity: 'medium' },
-    max_output_tokens: maxTokens,
-  });
+  const call = async (effort) => {
+    const r = await client.responses.parse({
+      model: env.textModel,
+      instructions: system,
+      input: user,
+      reasoning: { effort },
+      text: { format: zodTextFormat(schema, name), verbosity: 'medium' },
+      max_output_tokens: maxTokens,
+    });
+    recordUsage('text', env.textModel, r.usage);
+    return r;
+  };
   let res = await call(env.reasoningEffort);
   // 考えすぎて上限に達したときは、推論を軽くして1回だけやり直す
   if (res.status === 'incomplete' && res.incomplete_details?.reason === 'max_output_tokens' && env.reasoningEffort !== 'low') {

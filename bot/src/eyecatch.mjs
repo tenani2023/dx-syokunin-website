@@ -10,6 +10,7 @@ import OpenAI from 'openai';
 import { chromium } from 'playwright-core';
 import sharp from 'sharp';
 import { env, BOT_DIR } from './config.mjs';
+import { recordUsage } from './cost.mjs';
 
 export const W = 1600, H = 900;
 const FONT_DIR = path.join(BOT_DIR, 'assets', 'fonts');
@@ -43,6 +44,7 @@ export async function makeIllustration(prompt, outPng) {
     output_format: 'png',
     n: 1,
   });
+  recordUsage('image', env.imageModel, res.usage);
   const b64 = res.data?.[0]?.b64_json;
   if (!b64) throw new Error('イラストが返ってきませんでした');
   await cleanIllustration(Buffer.from(b64, 'base64'), outPng);

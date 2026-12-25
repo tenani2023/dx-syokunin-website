@@ -10,6 +10,7 @@ import { updateCandidateStatus, log } from './google.mjs';
 import { isAdmin, canPost, getStaff, listStaff, request as requestStaff, decide, stop as stopStaff } from './staff.mjs';
 import { linkStaffMenu, unlinkStaffMenu } from './richmenu.mjs';
 import { shouldAck, markAcked, resetGuest } from './guests.mjs';
+import { newCost, trackCost, formatCost } from './cost.mjs';
 
 for (const k of ['LINE_CHANNEL_SECRET', 'LINE_CHANNEL_ACCESS_TOKEN', 'OPENAI_API_KEY']) if (!process.env[k]) { console.error(`環境変数 ${k} がありません(.env を確認)`); process.exit(1); }
 const line = new messagingApi.MessagingApiClient({ channelAccessToken: env.lineToken });
@@ -50,6 +51,7 @@ const today = () => new Date(Date.now() + 9 * 3600 * 1000).toISOString().slice(0
 
 // ---------- 候補の提案(クイックリプライ) ----------
 const lastProposed = new Map(); // userId → 直近に提案したテーマ(「別の候補」で除外する)
+const planCosts = new Map(); // userId → まだ投稿に載せていない候補選びの費用
 
 async function suggest(userId, { draft = false, more = false, retry = false } = {}) {
   await push(userId, retry
@@ -57,7 +59,9 @@ async function suggest(userId, { draft = false, more = false, retry = false } = 
     : more ? '別の候補を探しています…' : '検索データと既存記事を見て、次に書くべきテーマを選んでいます(1分ほど)…');
   try {
     const exclude = more ? (lastProposed.get(userId) || []) : [];
-    const { summary, candidates, hasSearchData } = await planCandidates({ exclude });
+    const planCost = planCosts.get(userId) || newCost();
+    planCosts.set(userId, planCost);
+    const { summary, candidates, hasSearchData } = await trackCost(planCost, () => planCandidates({ exclude }));
     lastProposed.set(userId, [...exclude, ...candidates.map((c) => c.theme)].slice(-12));
     const body = [
       hasSearchData ? '直近28日の検索データをもとに選びました。' : '(Search Console 未接続のため、既存記事とキーワード表から選びました)',
@@ -94,23 +98,30 @@ async function createAndPublish(userId, brief, { draft = false, slugHint, candid
       const old = readPost(rewriteSlug);
       rewrite = { slug: rewriteSlug, title: old.title, body: old.body };
     }
-    const { article } = await generateArticle(brief, { existingPosts: existing, today: today(), rewrite });
+    const cost = newCost();
+    const { article } = await trackCost(cost, () => generateArticle(brief, { existingPosts: existing, today: today(), rewrite }));
     if (slugHint && !rewriteSlug) article.slug = slugHint;
     let last = 0;
-    const url = await publishArticle(article, {
+    const url = await trackCost(cost, () => publishArticle(article, {
       draft, overwriteSlug: rewriteSlug,
       onProgress: (s) => { if (Date.now() - last > 60000) { last = Date.now(); push(userId, s + '…'); } },
-    });
+    }));
+    // 候補から選んだ記事なら、候補選びの費用も1回だけ載せる
+    const planCost = candidateId ? planCosts.get(userId) : undefined;
+    if (planCost) planCosts.delete(userId);
+    const costText = formatCost(cost, planCost);
     await push(userId, [
       `${draft ? '下書きができました' : '公開しました'}。`,
       '',
       article.title,
       url,
       '',
+      costText,
+      '',
       ...(draft ? [`公開するには「公開 ${article.slug}」と送ってください。`] : ['反映まで1〜2分かかることがあります。']),
     ].join('\n'));
     if (candidateId) await updateCandidateStatus(candidateId, draft ? '下書き' : '公開', url).catch(() => {});
-    await log(`${draft ? '下書き' : '公開'}: ${article.title} ${url}`);
+    await log(`${draft ? '下書き' : '公開'}: ${article.title} ${url} / ${costText.split('\n')[0]}`);
   } catch (e) {
     console.error(e);
     await push(userId, `失敗しました: ${e.message}`);
